@@ -5,6 +5,10 @@ import {
   cleanDeviceName,
   isGenericName,
   getBaseName,
+  parseBatteryLevel,
+  getBatteryNotesGroupKey,
+  areBaseNamesRelated,
+  sortBatteryDevices,
   computePagination,
   sanitizeCardConfig,
   parseEditorValue,
@@ -1938,6 +1942,516 @@ describe('Device Extractor Unit Tests', () => {
       assert.strictEqual(roomB.batteryType, 'AAA');
       assert.strictEqual(roomB.buttonEntityId, 'button.room_b_battery_replaced');
       assert.strictEqual(roomB.isLow, true);
+    });
+  });
+
+  describe('v1.1.4 Canonical Grouping, Battery Extraction & Name Cleaning', () => {
+    it('Scenario 1: Real HA-Battery-Notes entry where battery_plus has allow_source_device_fallback=False and different baseName merges cleanly (with and without registries)', () => {
+      // With registries (config_subentry_id / unique_id present)
+      const hassWithPlusFirst: HomeAssistant = {
+        states: {
+          'sensor.kitchen_battery_plus': {
+            entity_id: 'sensor.kitchen_battery_plus',
+            state: '78',
+            attributes: {
+              device_class: 'battery',
+              friendly_name: 'Kitchen Battery+',
+              battery_type: 'AA',
+              battery_quantity: 2,
+              battery_type_and_quantity: '2x AA',
+              source_entity_id: 'sensor.danfoss_icon_kitchen_battery',
+              device_id: '',
+            },
+          },
+          'sensor.danfoss_icon_kitchen_battery': {
+            entity_id: 'sensor.danfoss_icon_kitchen_battery',
+            state: '78',
+            attributes: {
+              device_class: 'battery',
+              unit_of_measurement: '%',
+              friendly_name: 'Danfoss Icon Kitchen Battery',
+            },
+          },
+          'sensor.danfoss_icon_kitchen_battery_type': {
+            entity_id: 'sensor.danfoss_icon_kitchen_battery_type',
+            state: '2x AA',
+            attributes: {
+              friendly_name: 'Danfoss Icon Kitchen Battery type',
+              battery_type: 'AA',
+              battery_quantity: 2,
+              // Real BatteryNotesTypeSensor does NOT emit source_entity_id
+            },
+          },
+        },
+        callService: async () => {},
+      };
+
+      const registries: HomeAssistantRegistries = {
+        devices: new Map([
+          ['dev_danfoss', { id: 'dev_danfoss', name: 'Danfoss Icon' }],
+        ]),
+        entities: new Map([
+          [
+            'sensor.danfoss_icon_kitchen_battery',
+            { entity_id: 'sensor.danfoss_icon_kitchen_battery', device_id: 'dev_danfoss', area_id: 'area_kitchen' },
+          ],
+          [
+            'sensor.kitchen_battery_plus',
+            {
+              entity_id: 'sensor.kitchen_battery_plus',
+              device_id: null, // allow_source_device_fallback=False
+              platform: 'battery_notes',
+              translation_key: 'battery_plus',
+              config_subentry_id: 'sub_kitchen_1',
+              unique_id: 'uid_kitchen_battery_plus',
+              options: { battery_notes: { entity_id: 'sensor.danfoss_icon_kitchen_battery' } },
+            },
+          ],
+          [
+            'sensor.danfoss_icon_kitchen_battery_type',
+            {
+              entity_id: 'sensor.danfoss_icon_kitchen_battery_type',
+              device_id: 'dev_danfoss',
+              platform: 'battery_notes',
+              translation_key: 'battery_type',
+              config_subentry_id: 'sub_kitchen_1',
+              unique_id: 'uid_kitchen_battery_type',
+              options: { battery_notes: { entity_id: 'uid_kitchen_battery_type' } },
+            },
+          ],
+        ]),
+        areas: new Map([['area_kitchen', { area_id: 'area_kitchen', name: 'Kitchen' }]]),
+      };
+
+      const resWithReg = extractBatteryDevices(hassWithPlusFirst, defaultConfig, registries);
+      assert.strictEqual(resWithReg.length, 1);
+      assert.strictEqual(resWithReg[0].batteryLevel, 78);
+      assert.strictEqual(resWithReg[0].batteryTypeAndQuantity, '2x AA');
+      assert.strictEqual(resWithReg[0].hasPlusSensor, true);
+      assert.strictEqual(resWithReg[0].area, 'Kitchen');
+
+      // Test WITHOUT registries (non-admin WebSocket fallback) in BOTH orders!
+      const resNoReg1 = extractBatteryDevices(hassWithPlusFirst, defaultConfig);
+      assert.strictEqual(resNoReg1.length, 1);
+      assert.strictEqual(resNoReg1[0].batteryLevel, 78);
+      assert.strictEqual(resNoReg1[0].batteryTypeAndQuantity, '2x AA');
+
+      const hassWithTypeFirst: HomeAssistant = {
+        states: {
+          'sensor.danfoss_icon_kitchen_battery_type':
+            hassWithPlusFirst.states['sensor.danfoss_icon_kitchen_battery_type'],
+          'sensor.kitchen_battery_plus': hassWithPlusFirst.states['sensor.kitchen_battery_plus'],
+          'sensor.danfoss_icon_kitchen_battery':
+            hassWithPlusFirst.states['sensor.danfoss_icon_kitchen_battery'],
+        },
+        callService: async () => {},
+      };
+      const resNoReg2 = extractBatteryDevices(hassWithTypeFirst, defaultConfig);
+      assert.strictEqual(resNoReg2.length, 1);
+      assert.strictEqual(resNoReg2[0].batteryLevel, 78);
+      assert.strictEqual(resNoReg2[0].batteryTypeAndQuantity, '2x AA');
+
+      // Verify getBatteryNotesGroupKey helper
+      assert.strictEqual(
+        getBatteryNotesGroupKey(registries.entities!.get('sensor.kitchen_battery_plus')),
+        'subentry:sub_kitchen_1'
+      );
+      assert.strictEqual(
+        getBatteryNotesGroupKey({ platform: 'battery_notes', unique_id: 'abc_123_battery_plus' }),
+        'uid:abc_123'
+      );
+      assert.strictEqual(
+        getBatteryNotesGroupKey({ platform: 'mqtt', config_subentry_id: 'abc' }),
+        undefined
+      );
+    });
+
+    it('Scenario 2: Multi-battery Danfoss Icon without battery_plus or source_entity_id matches hardware battery sensor via unique per-room area_id override', () => {
+      const hass: HomeAssistant = {
+        states: {
+          'sensor.danfoss_ch1_battery_type': {
+            entity_id: 'sensor.danfoss_ch1_battery_type',
+            state: '2x AA',
+            attributes: {
+              friendly_name: 'Hallway Thermostat Battery type',
+              battery_type: 'AA',
+              battery_quantity: 2,
+            },
+          },
+          'sensor.danfoss_ch2_battery_type': {
+            entity_id: 'sensor.danfoss_ch2_battery_type',
+            state: '2x AA',
+            attributes: {
+              friendly_name: 'Office Thermostat Battery type',
+              battery_type: 'AA',
+              battery_quantity: 2,
+            },
+          },
+          'sensor.room_thermostat_1_bat': {
+            entity_id: 'sensor.room_thermostat_1_bat',
+            state: '82',
+            attributes: {
+              device_class: 'battery',
+              unit_of_measurement: '%',
+              friendly_name: 'Channel 1 Battery',
+            },
+          },
+          'sensor.room_thermostat_2_bat': {
+            entity_id: 'sensor.room_thermostat_2_bat',
+            state: '19',
+            attributes: {
+              device_class: 'battery',
+              unit_of_measurement: '%',
+              friendly_name: 'Channel 2 Battery',
+            },
+          },
+        },
+        callService: async () => {},
+      };
+
+      const registries: HomeAssistantRegistries = {
+        devices: new Map([
+          ['dev_danfoss', { id: 'dev_danfoss', name: 'Danfoss Icon', area_id: 'area_utility' }],
+        ]),
+        entities: new Map([
+          [
+            'sensor.danfoss_ch1_battery_type',
+            { entity_id: 'sensor.danfoss_ch1_battery_type', device_id: 'dev_danfoss', platform: 'battery_notes', area_id: 'area_hallway' },
+          ],
+          [
+            'sensor.room_thermostat_1_bat',
+            { entity_id: 'sensor.room_thermostat_1_bat', device_id: 'dev_danfoss', platform: 'mqtt', area_id: 'area_hallway' },
+          ],
+          [
+            'sensor.danfoss_ch2_battery_type',
+            { entity_id: 'sensor.danfoss_ch2_battery_type', device_id: 'dev_danfoss', platform: 'battery_notes', area_id: 'area_office' },
+          ],
+          [
+            'sensor.room_thermostat_2_bat',
+            { entity_id: 'sensor.room_thermostat_2_bat', device_id: 'dev_danfoss', platform: 'mqtt', area_id: 'area_office' },
+          ],
+        ]),
+        areas: new Map([
+          ['area_utility', { area_id: 'area_utility', name: 'Utility' }],
+          ['area_hallway', { area_id: 'area_hallway', name: 'Hallway' }],
+          ['area_office', { area_id: 'area_office', name: 'Office' }],
+        ]),
+      };
+
+      const devices = extractBatteryDevices(hass, defaultConfig, registries);
+      assert.strictEqual(devices.length, 2);
+
+      const hallway = devices.find(d => d.name === 'Hallway Thermostat');
+      assert.ok(hallway);
+      assert.strictEqual(hallway.batteryLevel, 82);
+      assert.strictEqual(hallway.area, 'Hallway');
+      assert.strictEqual(hallway.isLow, false);
+      assert.strictEqual(hallway.entityId, 'sensor.room_thermostat_1_bat');
+
+      const office = devices.find(d => d.name === 'Office Thermostat');
+      assert.ok(office);
+      assert.strictEqual(office.batteryLevel, 19);
+      assert.strictEqual(office.area, 'Office');
+      assert.strictEqual(office.isLow, true);
+      assert.strictEqual(office.entityId, 'sensor.room_thermostat_2_bat');
+    });
+
+    it('Scenario 3: Entities with _2 numeric suffix group cleanly, extract battery %, and never leave "Battery Type 2" in name', () => {
+      assert.strictEqual(getBaseName('sensor.hallway_battery_type_2'), 'hallway_2');
+      assert.strictEqual(getBaseName('sensor.hallway_battery_plus_2'), 'hallway_2');
+      assert.strictEqual(getBaseName('sensor.battery_type_2'), 'battery_type_2');
+      assert.strictEqual(isGenericName(getBaseName('sensor.battery_type_2')), true);
+      assert.strictEqual(getBaseName('sensor.danfoss_kitchen_battery_battery_type'), 'danfoss_kitchen');
+
+      const hass: HomeAssistant = {
+        states: {
+          'sensor.hallway_battery_type_2': {
+            entity_id: 'sensor.hallway_battery_type_2',
+            state: 'CR2032',
+            attributes: {
+              friendly_name: 'Hallway Battery Type 2',
+              battery_type: 'CR2032',
+            },
+          },
+          'sensor.hallway_battery_plus_2': {
+            entity_id: 'sensor.hallway_battery_plus_2',
+            state: '64',
+            attributes: {
+              device_class: 'battery',
+              friendly_name: 'Hallway Battery+ 2',
+            },
+          },
+          'sensor.danfoss_icon_battery_type_2': {
+            entity_id: 'sensor.danfoss_icon_battery_type_2',
+            state: '2x AA',
+            attributes: {
+              friendly_name: 'Danfoss Bathroom Battery Type 2',
+              battery_type: 'AA',
+              battery_quantity: 2,
+            },
+          },
+          'sensor.danfoss_icon_battery_plus_2': {
+            entity_id: 'sensor.danfoss_icon_battery_plus_2',
+            state: '55',
+            attributes: {
+              device_class: 'battery',
+              friendly_name: 'Danfoss Bathroom Battery+ 2',
+            },
+          },
+          'button.danfoss_icon_battery_replaced_2': {
+            entity_id: 'button.danfoss_icon_battery_replaced_2',
+            state: '2026-01-01',
+            attributes: {
+              friendly_name: 'Batterie ersetzt',
+            },
+          },
+        },
+        callService: async () => {},
+      };
+
+      const devices = extractBatteryDevices(hass, defaultConfig);
+      assert.strictEqual(devices.length, 2);
+
+      const hallway = devices.find(d => d.name === 'Hallway');
+      assert.ok(hallway);
+      assert.strictEqual(hallway.batteryLevel, 64);
+      assert.strictEqual(hallway.batteryTypeAndQuantity, 'CR2032');
+
+      const bathroom = devices.find(d => d.name === 'Danfoss Bathroom');
+      assert.ok(bathroom);
+      assert.strictEqual(bathroom.batteryLevel, 55);
+      assert.strictEqual(bathroom.batteryTypeAndQuantity, '2x AA');
+      assert.strictEqual(bathroom.buttonEntityId, 'button.danfoss_icon_battery_replaced_2');
+    });
+
+    it('Scenario 4: Single-battery device resolves battery_level attribute on sibling entity and parseBatteryLevel guards null/"2x AA"/"85%"', () => {
+      assert.strictEqual(parseBatteryLevel(null), null);
+      assert.strictEqual(parseBatteryLevel(undefined), null);
+      assert.strictEqual(parseBatteryLevel(false), null);
+      assert.strictEqual(parseBatteryLevel(''), null);
+      assert.strictEqual(parseBatteryLevel('unknown'), null);
+      assert.strictEqual(parseBatteryLevel('unavailable'), null);
+      assert.strictEqual(parseBatteryLevel('2x AA'), null);
+      assert.strictEqual(parseBatteryLevel('heat'), null);
+      assert.strictEqual(parseBatteryLevel('85%'), 85);
+      assert.strictEqual(parseBatteryLevel(0), 0);
+      assert.strictEqual(parseBatteryLevel(' 42.5 '), 42.5);
+
+      const hass: HomeAssistant = {
+        states: {
+          'sensor.front_door_battery_type': {
+            entity_id: 'sensor.front_door_battery_type',
+            state: '4x AA',
+            attributes: {
+              friendly_name: 'Batterie-Typ',
+              battery_type: 'AA',
+              battery_quantity: 4,
+            },
+          },
+          'lock.front_door': {
+            entity_id: 'lock.front_door',
+            state: 'locked',
+            attributes: {
+              friendly_name: 'Front Door Lock',
+              battery_level: '85%',
+            },
+          },
+          'sensor.null_attr_sensor_battery_type': {
+            entity_id: 'sensor.null_attr_sensor_battery_type',
+            state: 'CR2032',
+            attributes: {
+              friendly_name: 'Null Attr Sensor Battery type',
+              battery_type: 'CR2032',
+            },
+          },
+          'climate.null_attr_device': {
+            entity_id: 'climate.null_attr_device',
+            state: 'heat',
+            attributes: {
+              friendly_name: 'Null Attr Device',
+              battery_level: null,
+            },
+          },
+        },
+        callService: async () => {},
+      };
+
+      const registries: HomeAssistantRegistries = {
+        devices: new Map([
+          ['dev_lock', { id: 'dev_lock', name: 'Front Door' }],
+          ['dev_null', { id: 'dev_null', name: 'Null Attr Device' }],
+        ]),
+        entities: new Map([
+          ['sensor.front_door_battery_type', { entity_id: 'sensor.front_door_battery_type', device_id: 'dev_lock', platform: 'battery_notes' }],
+          ['lock.front_door', { entity_id: 'lock.front_door', device_id: 'dev_lock', platform: 'zwave_js' }],
+          ['sensor.null_attr_sensor_battery_type', { entity_id: 'sensor.null_attr_sensor_battery_type', device_id: 'dev_null', platform: 'battery_notes' }],
+          ['climate.null_attr_device', { entity_id: 'climate.null_attr_device', device_id: 'dev_null', platform: 'mqtt' }],
+        ]),
+      };
+
+      const devices = extractBatteryDevices(hass, defaultConfig, registries);
+      assert.strictEqual(devices.length, 2);
+
+      const frontDoor = devices.find(d => d.name === 'Front Door');
+      assert.ok(frontDoor);
+      assert.strictEqual(frontDoor.batteryLevel, 85);
+      assert.strictEqual(frontDoor.entityId, 'lock.front_door');
+
+      const nullDev = devices.find(d => d.name === 'Null Attr Device');
+      assert.ok(nullDev);
+      assert.strictEqual(nullDev.batteryLevel, null); // MUST NOT become 0%!
+      assert.strictEqual(nullDev.isLow, false);
+    });
+
+    it('Scenario 5: Empty-string attributes (source_entity_id: "") do not clobber valid sibling values during allAttrs merge', () => {
+      const hass: HomeAssistant = {
+        states: {
+          'sensor.empty_attr_test_battery_type': {
+            entity_id: 'sensor.empty_attr_test_battery_type',
+            state: 'AAA',
+            attributes: {
+              friendly_name: 'Empty Attr Test Battery type',
+              battery_type: 'AAA',
+              source_entity_id: 'climate.empty_attr_test',
+              note: 'Check annually',
+            },
+          },
+          'button.empty_attr_test_battery_replaced': {
+            entity_id: 'button.empty_attr_test_battery_replaced',
+            state: '2026-01-01',
+            attributes: {
+              friendly_name: 'Battery replaced',
+              source_entity_id: '',
+              note: '',
+            },
+          },
+          'climate.empty_attr_test': {
+            entity_id: 'climate.empty_attr_test',
+            state: 'heat',
+            attributes: {
+              friendly_name: 'Empty Attr Thermostat',
+              battery_level: 71,
+            },
+          },
+        },
+        callService: async () => {},
+      };
+
+      const devices = extractBatteryDevices(hass, defaultConfig);
+      assert.strictEqual(devices.length, 1);
+      assert.strictEqual(devices[0].sourceEntityId, 'climate.empty_attr_test');
+      assert.strictEqual(devices[0].batteryLevel, 71);
+      assert.strictEqual(devices[0].note, 'Check annually');
+    });
+
+    it('Scenario 6: Entity registry custom names and stacked battery suffixes are cleaned while preserving "Smoke Alarm 1"', () => {
+      assert.strictEqual(cleanDeviceName('Hallway Battery type'), 'Hallway');
+      assert.strictEqual(
+        cleanDeviceName('Danfoss Icon Living Room Battery Battery type'),
+        'Danfoss Icon Living Room'
+      );
+      assert.strictEqual(cleanDeviceName('Kitchen Battery_Type 2'), 'Kitchen');
+      assert.strictEqual(cleanDeviceName('Smoke Alarm 1'), 'Smoke Alarm 1');
+
+      assert.strictEqual(areBaseNamesRelated('room_1', 'room_10'), false);
+      assert.strictEqual(areBaseNamesRelated('danfoss_icon_kitchen', 'kitchen'), true);
+
+      const hass: HomeAssistant = {
+        states: {
+          'sensor.custom_name_1_battery_type': {
+            entity_id: 'sensor.custom_name_1_battery_type',
+            state: 'AA',
+            attributes: { friendly_name: 'Battery type', battery_type: 'AA' },
+          },
+          'sensor.custom_name_2_battery_type': {
+            entity_id: 'sensor.custom_name_2_battery_type',
+            state: 'AA',
+            attributes: { friendly_name: 'Danfoss Icon Living Room Battery Battery type', battery_type: 'AA' },
+          },
+        },
+        callService: async () => {},
+      };
+
+      const registries: HomeAssistantRegistries = {
+        devices: new Map([['dev_shared', { id: 'dev_shared', name: 'Danfoss Icon' }]]),
+        entities: new Map([
+          [
+            'sensor.custom_name_1_battery_type',
+            {
+              entity_id: 'sensor.custom_name_1_battery_type',
+              device_id: 'dev_shared',
+              platform: 'battery_notes',
+              name: 'Hallway Battery type',
+            },
+          ],
+          [
+            'sensor.custom_name_2_battery_type',
+            {
+              entity_id: 'sensor.custom_name_2_battery_type',
+              device_id: 'dev_shared',
+              platform: 'battery_notes',
+            },
+          ],
+        ]),
+      };
+
+      const devices = extractBatteryDevices(hass, defaultConfig, registries);
+      assert.strictEqual(devices.length, 2);
+      assert.ok(devices.some(d => d.name === 'Hallway'), 'Custom registry name should be cleaned');
+      assert.ok(
+        devices.some(d => d.name === 'Danfoss Icon Living Room'),
+        'Stacked Battery Battery type should be cleaned'
+      );
+    });
+
+    it('Scenario 7: sortBatteryDevices places dead/unavailable at top, numeric levels next, and healthy no-percentage devices at bottom', () => {
+      const makeItem = (
+        name: string,
+        batteryLevel: number | null,
+        isUnavailable: boolean,
+        isLow: boolean
+      ) => ({
+        id: name,
+        entityId: `sensor.${name.toLowerCase()}`,
+        name,
+        batteryLevel,
+        batteryType: 'AA',
+        batteryQuantity: 2,
+        batteryTypeAndQuantity: '2x AA',
+        lastReplaced: null,
+        lastReplacedStr: '',
+        lastReported: null,
+        isLow,
+        isUnavailable,
+        hasPlusSensor: batteryLevel !== null,
+        state: isUnavailable ? 'unavailable' : 'ok',
+      });
+
+      const items = [
+        makeItem('NoPct_Alpha', null, false, false),
+        makeItem('Healthy_80', 80, false, false),
+        makeItem('Dead_Unavail', null, true, false),
+        makeItem('Low_15', 15, false, true),
+        makeItem('NoPct_Beta', null, false, false),
+      ];
+
+      const sortedAsc = sortBatteryDevices(items, 'battery', 'asc', false);
+      assert.deepStrictEqual(
+        sortedAsc.map(d => d.name),
+        ['Dead_Unavail', 'Low_15', 'Healthy_80', 'NoPct_Alpha', 'NoPct_Beta']
+      );
+
+      const sortedDesc = sortBatteryDevices(items, 'battery', 'desc', false);
+      assert.deepStrictEqual(
+        sortedDesc.map(d => d.name),
+        ['Healthy_80', 'Low_15', 'Dead_Unavail', 'NoPct_Alpha', 'NoPct_Beta']
+      );
+
+      const sortedStatusAsc = sortBatteryDevices(items, 'status', 'asc', false);
+      assert.deepStrictEqual(
+        sortedStatusAsc.map(d => d.name),
+        ['Dead_Unavail', 'Low_15', 'Healthy_80', 'NoPct_Alpha', 'NoPct_Beta']
+      );
     });
   });
 });

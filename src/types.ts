@@ -60,6 +60,12 @@ export interface EntityRegistryEntry {
   original_name?: string | null;
   platform?: string | null;
   translation_key?: string | null;
+  unique_id?: string | null;
+  config_entry_id?: string | null;
+  config_subentry_id?: string | null;
+  disabled_by?: string | null;
+  hidden_by?: string | null;
+  options?: Record<string, any> | null;
 }
 
 export interface AreaRegistryEntry {

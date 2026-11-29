@@ -10,7 +10,12 @@ import {
 import { cardStyles } from './styles';
 import { localize } from './localize';
 import { BatteryNotesCardEditor } from './battery-notes-card-editor';
-import { extractBatteryDevices, computePagination, sanitizeCardConfig } from './device-extractor.ts';
+import {
+  extractBatteryDevices,
+  computePagination,
+  sanitizeCardConfig,
+  sortBatteryDevices,
+} from './device-extractor.ts';
 
 // Register editor element
 if (!customElements.get('battery-notes-card-editor')) {
@@ -322,58 +327,12 @@ export class BatteryNotesCard extends LitElement {
     });
 
     // Sort devices
-    filtered.sort((a, b) => {
-      if (this._config.unavailable_first) {
-        if (a.isUnavailable && !b.isUnavailable) return -1;
-        if (!a.isUnavailable && b.isUnavailable) return 1;
-      }
-
-      let comparison = 0;
-      switch (this._sortBy) {
-        case 'battery': {
-          const levelA = a.batteryLevel ?? -1;
-          const levelB = b.batteryLevel ?? -1;
-          comparison = levelA - levelB;
-          if (comparison === 0) {
-            comparison = a.name.localeCompare(b.name);
-          }
-          break;
-        }
-        case 'name':
-          comparison = a.name.localeCompare(b.name);
-          break;
-        case 'area': {
-          const areaA = a.area || '';
-          const areaB = b.area || '';
-          if (!areaA && areaB) return 1;
-          if (areaA && !areaB) return -1;
-          const cmp = areaA.localeCompare(areaB) || a.name.localeCompare(b.name);
-          return this._sortDirection === 'asc' ? cmp : -cmp;
-        }
-        case 'type':
-          comparison = a.batteryTypeAndQuantity.localeCompare(b.batteryTypeAndQuantity);
-          break;
-        case 'last_replaced':
-          const timeA = a.lastReplaced?.getTime() ?? 0;
-          const timeB = b.lastReplaced?.getTime() ?? 0;
-          comparison = timeA - timeB;
-          break;
-        case 'status': {
-          const rank = (d: BatteryDeviceItem) => (d.isUnavailable ? 0 : d.isLow ? 1 : 2);
-          const rankA = rank(a);
-          const rankB = rank(b);
-          if (rankA !== rankB) {
-            comparison = rankA - rankB;
-          } else {
-            const batA = a.batteryLevel ?? -1;
-            const batB = b.batteryLevel ?? -1;
-            comparison = batA !== batB ? batA - batB : a.name.localeCompare(b.name);
-          }
-          break;
-        }
-      }
-      return this._sortDirection === 'asc' ? comparison : -comparison;
-    });
+    filtered = sortBatteryDevices(
+      filtered,
+      this._sortBy,
+      this._sortDirection,
+      Boolean(this._config.unavailable_first)
+    );
 
     // Pagination / Max rows
     const totalMatching = filtered.length;

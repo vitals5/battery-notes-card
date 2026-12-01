@@ -6,6 +6,7 @@ import {
   BatteryDeviceItem,
   LovelaceCardEditor,
   HomeAssistantRegistries,
+  BatteryStateLevel,
 } from './types';
 import { cardStyles } from './styles';
 import { localize } from './localize';
@@ -15,6 +16,7 @@ import {
   computePagination,
   sanitizeCardConfig,
   sortBatteryDevices,
+  batteryStateToLevel,
 } from './device-extractor.ts';
 
 // Register editor element
@@ -190,6 +192,20 @@ export class BatteryNotesCard extends LitElement {
     return 'mdi:battery';
   }
 
+  private _getStateClass(state: BatteryStateLevel | null | undefined): string {
+    if (state === 'low') return 'critical';
+    if (state === 'medium') return 'medium';
+    if (state === 'high') return 'good';
+    return 'unknown';
+  }
+
+  private _getStateIcon(state: BatteryStateLevel | null | undefined): string {
+    if (state === 'low') return 'mdi:battery-low';
+    if (state === 'medium') return 'mdi:battery-medium';
+    if (state === 'high') return 'mdi:battery-high';
+    return 'mdi:battery-unknown';
+  }
+
   private _getLevelClass(level: number | null): string {
     if (level === null || isNaN(level)) return 'unknown';
     if (level <= 15) return 'critical';
@@ -310,7 +326,10 @@ export class BatteryNotesCard extends LitElement {
         return false;
       }
       if (this._activeFilter === 'critical') {
-        if (!device.isUnavailable && (device.batteryLevel === null || device.batteryLevel > 10)) return false;
+        const stateLow = device.batteryLevel === null && device.batteryState === 'low';
+        if (!device.isUnavailable && !stateLow && (device.batteryLevel === null || device.batteryLevel > 10)) {
+          return false;
+        }
       }
 
       // Search Query
@@ -615,7 +634,11 @@ export class BatteryNotesCard extends LitElement {
                     </thead>
                     <tbody>
                       ${visibleItems.map(item => {
-                        const levelClass = this._getLevelClass(item.batteryLevel);
+                        const stateOnly = item.batteryLevel === null && !!item.batteryState;
+                        const barLevel = item.batteryLevel ?? batteryStateToLevel(item.batteryState);
+                        const levelClass = stateOnly
+                          ? this._getStateClass(item.batteryState)
+                          : this._getLevelClass(item.batteryLevel);
                         const isRecentlyReplaced = this._recentlyReplaced.has(item.id);
 
                         return html`
@@ -666,13 +689,15 @@ export class BatteryNotesCard extends LitElement {
                                     <div class="battery-level-cell">
                                       <ha-icon
                                         class="battery-icon level-${levelClass}"
-                                        icon="${this._getBatteryIcon(item.batteryLevel)}"
+                                        icon="${stateOnly
+                                          ? this._getStateIcon(item.batteryState)
+                                          : this._getBatteryIcon(item.batteryLevel)}"
                                       ></ha-icon>
                                       <div class="battery-bar-container">
                                         <div
                                           class="battery-bar-fill bar-${levelClass}"
                                           style="width: ${Math.min(
-                                            Math.max(item.batteryLevel ?? 0, 0),
+                                            Math.max(barLevel ?? 0, 0),
                                             100
                                           )}%;"
                                         ></div>
@@ -680,6 +705,8 @@ export class BatteryNotesCard extends LitElement {
                                       <span class="battery-percent-text level-${levelClass}">
                                         ${item.batteryLevel !== null
                                           ? `${Math.round(item.batteryLevel)}%`
+                                          : item.batteryState
+                                          ? localize(`battery_state_${item.batteryState}`, lang)
                                           : '-'}
                                       </span>
                                     </div>

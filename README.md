@@ -18,6 +18,7 @@ The card automatically aggregates and displays all devices tracked by Battery No
 
 - 🔍 **Automatic Discovery**: Automatically detects and aggregates all devices managed by Battery Notes without requiring manual entity configuration.
 - 📊 **Tabular Overview**: Displays device name, battery level (percentage & colored bar), battery type/quantity, last replaced date, status badge, and custom notes.
+- 🪫 **Battery State Devices**: Devices that report a battery state (`low` / `medium` / `high`, e.g. `sensor.xxx_battery_state` from Zigbee2MQTT or ZHA) instead of a percentage show that state in the Battery column (red / yellow / green). `low` counts as low battery in the status, summary and *Low* / *Critical* filters, and sorting places these devices next to the percentage devices.
 - 🔄 **Direct Battery Replacement**: One-click action button calls the `battery_notes.set_battery_replaced` service with visual success feedback and confirmation dialog.
 - 🔎 **Live Search & Quick Filters**: Search in real-time by device name or battery type (e.g. type `"CR2032"` to see all devices using that battery) or switch between *All*, *Low (< 20%)*, and *Critical (< 10%)* filters.
 - ↕️ **Sortable Columns**: Click table column headers to sort ascending or descending by battery level, name, type, last replaced date, or status.

@@ -12,6 +12,9 @@ import {
   computePagination,
   sanitizeCardConfig,
   parseEditorValue,
+  parseBatteryState,
+  batteryStateToLevel,
+  isBatteryStateEntity,
 } from '../src/device-extractor.ts';
 import type { HomeAssistant, BatteryNotesCardConfig, HomeAssistantRegistries } from '../src/types.ts';
 
@@ -2456,4 +2459,117 @@ describe('Device Extractor Unit Tests', () => {
   });
 });
 
+describe('Battery state (low / medium / high) support', () => {
+  const thState = (state: string): HomeAssistant => ({
+    states: {
+      'sensor.th1_battery_type': {
+        entity_id: 'sensor.th1_battery_type',
+        state: 'CR2032',
+        attributes: { friendly_name: 'TH1 Battery type', battery_type: 'CR2032', battery_quantity: 1 },
+      },
+      'sensor.th1_battery_last_replaced': {
+        entity_id: 'sensor.th1_battery_last_replaced',
+        state: '2026-11-15T07:18:55+00:00',
+        attributes: { friendly_name: 'TH1 Battery last replaced', device_class: 'timestamp' },
+      },
+      'button.th1_battery_replaced': {
+        entity_id: 'button.th1_battery_replaced',
+        state: 'unknown',
+        attributes: { friendly_name: 'TH1 Battery replaced' },
+      },
+      'sensor.th1_temperature': {
+        entity_id: 'sensor.th1_temperature',
+        state: '26.9',
+        attributes: { friendly_name: 'TH1 Temperature', device_class: 'temperature' },
+      },
+      'sensor.th1_battery_state': {
+        entity_id: 'sensor.th1_battery_state',
+        state,
+        attributes: { friendly_name: 'TH1 Battery state' },
+      },
+    },
+    callService: async () => {},
+  });
 
+  const thRegistries: HomeAssistantRegistries = {
+    entities: new Map([
+      ['sensor.th1_battery_type', { entity_id: 'sensor.th1_battery_type', device_id: 'dev_th1', platform: 'battery_notes' }],
+      ['sensor.th1_battery_last_replaced', { entity_id: 'sensor.th1_battery_last_replaced', device_id: 'dev_th1', platform: 'battery_notes' }],
+      ['button.th1_battery_replaced', { entity_id: 'button.th1_battery_replaced', device_id: 'dev_th1', platform: 'battery_notes' }],
+      ['sensor.th1_temperature', { entity_id: 'sensor.th1_temperature', device_id: 'dev_th1', platform: 'mqtt' }],
+      ['sensor.th1_battery_state', { entity_id: 'sensor.th1_battery_state', device_id: 'dev_th1', platform: 'mqtt' }],
+    ]),
+    devices: new Map([['dev_th1', { id: 'dev_th1', name: 'TH1' }]]),
+  };
+
+  it('parseBatteryState reads state words and ignores everything else', () => {
+    assert.strictEqual(parseBatteryState('low'), 'low');
+    assert.strictEqual(parseBatteryState('Medium'), 'medium');
+    assert.strictEqual(parseBatteryState(' HIGH '), 'high');
+    assert.strictEqual(parseBatteryState('85'), null);
+    assert.strictEqual(parseBatteryState('on'), null);
+    assert.strictEqual(parseBatteryState('unavailable'), null);
+    assert.strictEqual(parseBatteryState(undefined), null);
+  });
+
+  it('batteryStateToLevel maps states to sortable levels', () => {
+    assert.strictEqual(batteryStateToLevel('low'), 10);
+    assert.strictEqual(batteryStateToLevel('medium'), 50);
+    assert.strictEqual(batteryStateToLevel('high'), 90);
+    assert.strictEqual(batteryStateToLevel(null), null);
+  });
+
+  it('isBatteryStateEntity recognises battery state sensors only', () => {
+    assert.strictEqual(isBatteryStateEntity('sensor.th1_battery_state'), true);
+    assert.strictEqual(isBatteryStateEntity('sensor.th1_battery'), false);
+    assert.strictEqual(isBatteryStateEntity('binary_sensor.th1_battery_low'), false);
+    assert.strictEqual(
+      isBatteryStateEntity('sensor.th1_battery_state', undefined, { platform: 'battery_notes' }),
+      false
+    );
+  });
+
+  it('device with only a battery state sensor shows that state (via device registry)', () => {
+    const devices = extractBatteryDevices(thState('medium'), defaultConfig, thRegistries);
+    assert.strictEqual(devices.length, 1);
+    assert.strictEqual(devices[0].name, 'TH1');
+    assert.strictEqual(devices[0].batteryLevel, null);
+    assert.strictEqual(devices[0].batteryState, 'medium');
+    assert.strictEqual(devices[0].isLow, false);
+  });
+
+  it('battery state "low" marks the device as low', () => {
+    const devices = extractBatteryDevices(thState('low'), defaultConfig, thRegistries);
+    assert.strictEqual(devices[0].batteryState, 'low');
+    assert.strictEqual(devices[0].isLow, true);
+  });
+
+  it('battery state sensor is found by name when no registry is available', () => {
+    const devices = extractBatteryDevices(thState('high'), defaultConfig);
+    assert.strictEqual(devices.length, 1);
+    assert.strictEqual(devices[0].batteryState, 'high');
+  });
+
+  it('unavailable battery state sensor marks the device unavailable', () => {
+    const devices = extractBatteryDevices(thState('unavailable'), defaultConfig, thRegistries);
+    assert.strictEqual(devices[0].batteryState, null);
+    assert.strictEqual(devices[0].isUnavailable, true);
+  });
+
+  it('sorting by battery places state devices next to percentage devices', () => {
+    const base = {
+      batteryType: 'CR2032', batteryQuantity: 1, batteryTypeAndQuantity: 'CR2032',
+      lastReplaced: null, lastReplacedStr: '', lastReported: null, isUnavailable: false,
+      hasPlusSensor: false, state: '',
+    };
+    const items = [
+      { ...base, id: 'a', entityId: 'sensor.a', name: 'A', batteryLevel: 70, isLow: false },
+      { ...base, id: 'b', entityId: 'sensor.b', name: 'B', batteryLevel: null, batteryState: 'low' as const, isLow: true },
+      { ...base, id: 'c', entityId: 'sensor.c', name: 'C', batteryLevel: 30, isLow: false },
+      { ...base, id: 'd', entityId: 'sensor.d', name: 'D', batteryLevel: null, batteryState: 'high' as const, isLow: false },
+      { ...base, id: 'e', entityId: 'sensor.e', name: 'E', batteryLevel: null, isLow: false },
+    ];
+    const sorted = sortBatteryDevices(items, 'battery', 'asc').map(d => d.name);
+    assert.deepStrictEqual(sorted, ['B', 'C', 'A', 'D', 'E']);
+  });
+});

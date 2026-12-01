@@ -128,6 +128,8 @@ export interface BatteryNotesCardConfig {
   device_names?: Record<string, string>;
 }
 
+export type BatteryStateLevel = 'low' | 'medium' | 'high';
+
 export interface BatteryDeviceItem {
   id: string;
   deviceId?: string;
@@ -136,6 +138,8 @@ export interface BatteryDeviceItem {
   name: string;
   area?: string;
   batteryLevel: number | null;
+  /** Battery state for devices that report low / medium / high instead of a percentage. */
+  batteryState?: BatteryStateLevel | null;
   batteryType: string;
   batteryQuantity: number;
   batteryTypeAndQuantity: string;

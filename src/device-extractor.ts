@@ -4,6 +4,7 @@ import type {
   BatteryDeviceItem,
   HassEntity,
   HomeAssistantRegistries,
+  BatteryStateLevel,
 } from './types.ts';
 
 export const GENERIC_NAMES = new Set([
@@ -66,6 +67,50 @@ export function parseBatteryLevel(val: unknown): number | null {
     return Number.isFinite(parsed) ? parsed : null;
   }
   return null;
+}
+
+/**
+ * Reads a battery state word (low / medium / high) as reported by devices that have no
+ * battery percentage, e.g. many Tuya temperature/humidity sensors in Zigbee2MQTT or ZHA.
+ * Returns null for anything else (numbers, on/off, unknown, unavailable).
+ */
+export function parseBatteryState(val: unknown): BatteryStateLevel | null {
+  if (typeof val !== 'string') return null;
+  const v = val.trim().toLowerCase();
+  if (v === 'low' || v === 'empty') return 'low';
+  if (v === 'medium' || v === 'middle' || v === 'mid') return 'medium';
+  if (v === 'high' || v === 'full') return 'high';
+  return null;
+}
+
+/**
+ * Representative level used for sorting and the battery bar when only a battery state is known.
+ */
+export function batteryStateToLevel(state: BatteryStateLevel | null | undefined): number | null {
+  if (state === 'low') return 10;
+  if (state === 'medium') return 50;
+  if (state === 'high') return 90;
+  return null;
+}
+
+/**
+ * True for an entity that reports a battery state word, e.g. sensor.th1_battery_state.
+ */
+export function isBatteryStateEntity(entityId: string, st?: HassEntity, reg?: any): boolean {
+  if (!entityId.startsWith('sensor.')) return false;
+  if (reg?.platform === 'battery_notes') return false;
+  const objectId = entityId.split('.')[1] || '';
+  if (/(?:^|_)battery_state(?:_\d+)?$/i.test(objectId)) return true;
+  if (typeof reg?.translation_key === 'string' && /battery_state/i.test(reg.translation_key)) return true;
+  const options = st?.attributes?.options;
+  if (
+    Array.isArray(options) &&
+    /battery|batterie|batteri|batterij/i.test(objectId) &&
+    options.some((o: unknown) => parseBatteryState(o) !== null)
+  ) {
+    return true;
+  }
+  return false;
 }
 
 export function getBatteryNotesGroupKey(reg?: any): string | undefined {
@@ -1228,6 +1273,60 @@ export function extractBatteryDevices(
       batteryLevel = parseBatteryLevel(allAttrs.battery_last_reported_level);
     }
 
+    // Battery state resolution (low / medium / high) for devices without a percentage
+    let batteryState: BatteryStateLevel | null = null;
+    let batteryStateEntity: HassEntity | undefined;
+    if (batteryLevel === null) {
+      const stateCandidates: HassEntity[] = [];
+      if (plusSensor) stateCandidates.push(plusSensor);
+      if (allAttrs.source_entity_id && states[allAttrs.source_entity_id]) {
+        stateCandidates.push(states[allAttrs.source_entity_id]);
+      }
+      if (companionBatterySensor) stateCandidates.push(companionBatterySensor);
+      stateCandidates.push(...entities);
+
+      for (const c of stateCandidates) {
+        const fromAttr = parseBatteryState(c.attributes?.battery_state);
+        if (fromAttr) {
+          batteryState = fromAttr;
+          batteryStateEntity = c;
+          break;
+        }
+        if (isBatteryStateEntity(c.entity_id, c, getEntityReg(c.entity_id))) {
+          const fromState = parseBatteryState(c.state);
+          if (fromState) {
+            batteryState = fromState;
+            batteryStateEntity = c;
+            break;
+          }
+        }
+      }
+
+      if (!batteryState) {
+        for (const prefix of [baseName, baseWithoutSub, srcBase]) {
+          if (!prefix || isGenericName(prefix)) continue;
+          const candidate = states[`sensor.${prefix}_battery_state`];
+          const fromState = candidate ? parseBatteryState(candidate.state) : null;
+          if (candidate && fromState) {
+            batteryState = fromState;
+            batteryStateEntity = candidate;
+            break;
+          }
+        }
+      }
+
+      if (!batteryState && resolvedDeviceId && !isMultiBatteryDevice) {
+        for (const [eId, st] of Object.entries(states)) {
+          const r = getEntityReg(eId);
+          if (r?.device_id !== resolvedDeviceId) continue;
+          if (!isBatteryStateEntity(eId, st, r)) continue;
+          batteryStateEntity = st;
+          batteryState = parseBatteryState(st.state);
+          if (batteryState) break;
+        }
+      }
+    }
+
     let areaName = primaryAreaId
       ? registries?.areas?.get(primaryAreaId)?.name || hass.areas?.[primaryAreaId]?.name
       : undefined;
@@ -1467,7 +1566,8 @@ export function extractBatteryDevices(
     const isLow = Boolean(
       lowSensor?.state === 'on' ||
         allAttrs.battery_low === true ||
-        (batteryLevel !== null && batteryLevel <= threshold)
+        (batteryLevel !== null && batteryLevel <= threshold) ||
+        batteryState === 'low'
     );
 
     // Button Entity
@@ -1493,13 +1593,15 @@ export function extractBatteryDevices(
       typeSensor?.state === 'unavailable' ||
       Boolean(allAttrs.source_entity_id && states[allAttrs.source_entity_id]?.state === 'unavailable') ||
       companionBatterySensor?.state === 'unavailable' ||
-      deviceBatterySensor?.state === 'unavailable';
+      deviceBatterySensor?.state === 'unavailable' ||
+      batteryStateEntity?.state === 'unavailable';
 
     const clickableEntityId =
       plusSensor?.entity_id ||
       (allAttrs.source_entity_id && states[allAttrs.source_entity_id] ? allAttrs.source_entity_id : undefined) ||
       companionBatterySensor?.entity_id ||
       deviceBatterySensor?.entity_id ||
+      batteryStateEntity?.entity_id ||
       primaryEntity.entity_id;
 
     result.push({
@@ -1510,6 +1612,7 @@ export function extractBatteryDevices(
       name,
       area: areaName,
       batteryLevel,
+      batteryState,
       batteryType: bType,
       batteryQuantity: bQty,
       batteryTypeAndQuantity: bTypeAndQty || '-',
@@ -1540,8 +1643,10 @@ export function sortBatteryDevices(
   sortDirection: SortDirection = 'asc',
   unavailableFirst = false
 ): BatteryDeviceItem[] {
+  const effectiveLevel = (d: BatteryDeviceItem): number | null =>
+    d.batteryLevel ?? batteryStateToLevel(d.batteryState);
   const isHealthyUnknown = (d: BatteryDeviceItem) =>
-    d.batteryLevel === null && !d.isUnavailable && !d.isLow;
+    effectiveLevel(d) === null && !d.isUnavailable && !d.isLow;
 
   return [...devices].sort((a, b) => {
     if (unavailableFirst) {
@@ -1558,8 +1663,8 @@ export function sortBatteryDevices(
         if (healthyNullA && !healthyNullB) return 1;
         if (!healthyNullA && healthyNullB) return -1;
 
-        const levelA = a.batteryLevel ?? -1;
-        const levelB = b.batteryLevel ?? -1;
+        const levelA = effectiveLevel(a) ?? -1;
+        const levelB = effectiveLevel(b) ?? -1;
         comparison = levelA - levelB;
         if (comparison === 0) {
           comparison = a.name.localeCompare(b.name);
@@ -1593,8 +1698,8 @@ export function sortBatteryDevices(
         if (rankA !== rankB) {
           comparison = rankA - rankB;
         } else {
-          const batA = a.batteryLevel ?? (rankA === 2 ? 101 : -1);
-          const batB = b.batteryLevel ?? (rankB === 2 ? 101 : -1);
+          const batA = effectiveLevel(a) ?? (rankA === 2 ? 101 : -1);
+          const batB = effectiveLevel(b) ?? (rankB === 2 ? 101 : -1);
           comparison = batA !== batB ? batA - batB : a.name.localeCompare(b.name);
         }
         break;

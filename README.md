@@ -1,8 +1,10 @@
+<!-- ha-marketplace:exclude-start -->
 # 🔋 Battery Notes Card
 
-[![hacs_badge](https://img.shields.io/badge/HACS-Custom-41BDF5.svg?style=for-the-badge)](https://github.com/hacs/default)
+[![Home Assistant Marketplace](https://img.shields.io/badge/Marketplace-Custom-41BDF5.svg?style=for-the-badge)](https://www.home-assistant.io/integrations/marketplace/)
 [![GitHub release](https://img.shields.io/github/v/release/vitals5/battery-notes-card?style=for-the-badge)](https://github.com/vitals5/battery-notes-card/releases)
 [![License](https://img.shields.io/github/license/vitals5/battery-notes-card?style=for-the-badge)](LICENSE)
+<!-- ha-marketplace:exclude-end -->
 
 A modern, responsive, and highly customizable **Home Assistant Dashboard Card** (Lovelace) designed as the dedicated companion for the popular [Battery Notes](https://github.com/andrew-codechimp/HA-Battery-Notes) integration by Andrew CodeChimp.
 
@@ -27,26 +29,30 @@ The card automatically aggregates and displays all devices tracked by Battery No
 
 ---
 
-## 📦 Installation via HACS (Recommended)
+<!-- ha-marketplace:exclude-start -->
+## 📦 Installation via Home Assistant Marketplace (Recommended)
+
+> Home Assistant 2026.11+ includes the built-in **Marketplace** (replacing HACS).
 
 ### Option 1: Direct link (My Home Assistant)
 
-Click the badge below to open the repository directly in HACS on your Home Assistant instance:
+Click the badge below to open the repository directly in the Home Assistant Marketplace on your instance:
 
-[![Open your Home Assistant instance and open a repository inside the Home Assistant Community Store.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=vitals5&repository=battery-notes-card&category=plugin)
+[![Open your Home Assistant instance and open a repository in the Marketplace.](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=vitals5&repository=battery-notes-card&category=plugin)
 
-### Option 2: Add Custom Repository manually in HACS
+### Option 2: Add Custom Repository manually in the Marketplace
 
-1. Open **HACS** in your Home Assistant instance.
-2. Click the three-dots menu (**⋮**) in the top right corner and select **Custom repositories**.
-3. Enter the repository URL:
+1. Go to **Settings** ➔ **Marketplace** in your Home Assistant instance.
+2. In the upper-right corner, select **Add from link**. *(If you haven't connected a GitHub account yet, the Marketplace will prompt you to connect it.)*
+3. Under **GitHub link**, enter:
    ```text
    https://github.com/vitals5/battery-notes-card
    ```
-4. Select **Dashboard** (or *Plugin*) as the category.
-5. Click **Add**.
-6. Search for **Battery Notes Card** in HACS, click on it, and select **Download**.
-7. Refresh your browser (or press `Ctrl + F5`) when prompted.
+4. Select **Add**. *(If prompted for the content type, select **Dashboard** and select **Add** again.)*
+5. Open **Battery Notes Card** from the list and select **Install**.
+6. Reload your browser (or press `Ctrl + F5`) to load the new dashboard resource.
+
+> **Still on Home Assistant 2026.10 or older using HACS?** Open **HACS** ➔ three-dots menu (**⋮**) ➔ **Custom repositories**, add `https://github.com/vitals5/battery-notes-card` with category **Dashboard**, then search for **Battery Notes Card** and select **Download**.
 
 ---
 
@@ -55,11 +61,12 @@ Click the badge below to open the repository directly in HACS on your Home Assis
 1. Download the `battery-notes-card.js` file from the [Releases](https://github.com/vitals5/battery-notes-card/releases) page or the `dist/` directory.
 2. Copy the file to your Home Assistant configuration directory under `config/www/battery-notes-card.js`.
 3. In Home Assistant, navigate to **Settings** ➔ **Dashboards** ➔ **Resources** (three-dots menu in the top right) and add a new resource:
-   - **URL:** `/local/battery-notes-card.js?v=1.1.0`
+   - **URL:** `/local/battery-notes-card.js?v=1.1.4`
    - **Resource Type:** `JavaScript Module`
 4. Refresh your dashboard.
 
 ---
+<!-- ha-marketplace:exclude-end -->
 
 ## 🚀 Usage
 
@@ -193,7 +200,7 @@ columns:
 
 ## 🤝 Credits & Acknowledgements
 
-This card is developed specifically as a companion to the [Battery Notes](https://github.com/andrew-codechimp/HA-Battery-Notes) integration by [@Andrew-CodeChimp](https://github.com/andrew-codechimp). Please install the integration via HACS first to provide the required battery entities and data in Home Assistant.
+This card is developed specifically as a companion to the [Battery Notes](https://github.com/andrew-codechimp/HA-Battery-Notes) integration by [@Andrew-CodeChimp](https://github.com/andrew-codechimp). Please install the integration via the Home Assistant Marketplace first to provide the required battery entities and data in Home Assistant.
 
 ---
 
